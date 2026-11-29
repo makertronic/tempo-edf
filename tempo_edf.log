@@ -1,0 +1,6 @@
+time=2026-11-29T22:17:36.866+01:00 level=INFO msg="Tempo EDF démarré"
+time=2026-11-29T22:17:37.000+01:00 level=INFO msg="Couleur d'aujourd'hui" color=BLEU
+time=2026-11-29T22:17:37.020+01:00 level=INFO msg="Tarif actuel" tarif=0.1356 libelle=Bleu-HC horaire="Heures Creuses"
+time=2026-11-29T22:17:37.045+01:00 level=INFO msg="Couleur de demain" color=ROUGE
+time=2026-11-29T22:17:37.048+01:00 level=INFO msg="Icône mise à jour" today=BLEU tomorrow=ROUGE
+time=2026-11-29T22:17:37.226+01:00 level=INFO msg="Interface système prête"

@@ -12,7 +12,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"time"
 
@@ -40,11 +39,6 @@ var (
 	currentData = &Data{}
 	cacheMu     sync.RWMutex
 	cache       = make(map[string]*cacheEntry)
-
-	// Icônes chargées dynamiquement en fonction de l'OS
-	icnBlanc []byte
-	icnRouge []byte
-	icnBleu  []byte
 
 	// Windows-specific
 	exePath     string
@@ -126,35 +120,6 @@ func init() {
 	logger = slog.New(slog.NewTextHandler(logFile, &slog.HandlerOptions{
 		Level: slog.LevelInfo,
 	}))
-
-	icnBlanc = loadAssetForOS("white", "blanc")
-	icnRouge = loadAssetForOS("red", "rouge")
-	icnBleu = loadAssetForOS("blue", "bleu")
-}
-
-// loadAssetForOS charge un asset d'icône avec le bon format selon l'OS.
-// englishName est le nom du fichier (ex: "white"), frenchName le fallback (ex: "blanc").
-func loadAssetForOS(englishName, frenchName string) []byte {
-	var ext string
-	switch runtime.GOOS {
-	case "windows":
-		ext = ".ico"
-	default:
-		ext = ".png"
-	}
-
-	candidates := []string{
-		fmt.Sprintf("assets/%s%s", englishName, ext),
-		fmt.Sprintf("assets/%s%s", frenchName, ext),
-	}
-	for _, path := range candidates {
-		data, err := os.ReadFile(path)
-		if err == nil && len(data) > 0 {
-			return data
-		}
-	}
-	logger.Warn("Aucun asset trouvé", "name", englishName)
-	return nil
 }
 
 func main() {
@@ -172,10 +137,11 @@ func onReady() {
 	// Chargement initial des données
 	updateData()
 	updateIconBasedOnColor()
+	updateTooltip()
 
 	snap := currentData.snapshot()
-	sendNotification("Tempo EDF", fmt.Sprintf("Couleur d'aujourd'hui : %s - Tarif : %.3f€/kWh - %s",
-		snap.TodayColor, snap.CurrentTarif, snap.Horaire), "")
+	sendNotification("Tempo EDF", fmt.Sprintf("Aujourd'hui : %s | Demain : %s - %.3f€/kWh (%s)",
+		snap.TodayColor, snap.TomorrowColor, snap.CurrentTarif, snap.Horaire), "")
 
 	// Créer les éléments de menu
 	todayItem := systray.AddMenuItem(fmt.Sprintf("Aujourd'hui : %s", snap.TodayColor), "Couleur d'aujourd'hui")
@@ -236,12 +202,14 @@ func handleMenuClicks(ctx context.Context, todayItem, tomorrowItem, tarifsItem, 
 			snap := currentData.snapshot()
 			sendNotification("Tempo EDF", fmt.Sprintf("Horaire actuel : %s", snap.Horaire), "")
 		case <-refreshItem.ClickedCh:
+			clearCache()
 			updateData()
 			updateMenuItems(todayItem, tomorrowItem, tarifsItem, horaireItem)
 			updateIconBasedOnColor()
+			updateTooltip()
 			snap := currentData.snapshot()
-			sendNotification("Tempo EDF", fmt.Sprintf("Données mises à jour : %s - Tarif : %.3f€/kWh - %s",
-				snap.TodayColor, snap.CurrentTarif, snap.Horaire), "")
+			sendNotification("Tempo EDF", fmt.Sprintf("Aujourd'hui : %s | Demain : %s - %.3f€/kWh (%s)",
+				snap.TodayColor, snap.TomorrowColor, snap.CurrentTarif, snap.Horaire), "")
 		case <-startupCh:
 			handleStartupToggle()
 		case <-quitItem.ClickedCh:
@@ -385,6 +353,13 @@ func updateCurrentTarif() {
 	logger.Info("Tarif actuel", "tarif", now.TarifKwh, "libelle", now.LibTarif, "horaire", horaire)
 }
 
+// clearCache vide le cache HTTP pour forcer une récupération immédiate.
+func clearCache() {
+	cacheMu.Lock()
+	clear(cache)
+	cacheMu.Unlock()
+}
+
 // fetch utilise le cache si disponible, sinon fait une requête HTTP
 func fetch[T any](url string) (T, error) {
 	cacheMu.RLock()
@@ -458,12 +433,14 @@ func scheduleMidnightNotification(ctx context.Context, todayItem, tomorrowItem, 
 		case <-time.After(duration):
 		}
 
+		clearCache()
 		updateData()
 		updateMenuItems(todayItem, tomorrowItem, tarifsItem, horaireItem)
 		updateIconBasedOnColor()
+		updateTooltip()
 		snap := currentData.snapshot()
-		sendNotification("Tempo EDF", fmt.Sprintf("Nouveau jour : %s - Tarif : %.3f€/kWh - %s",
-			snap.TodayColor, snap.CurrentTarif, snap.Horaire), "")
+		sendNotification("Tempo EDF", fmt.Sprintf("Nouveau jour : %s | Demain : %s - %.3f€/kWh (%s)",
+			snap.TodayColor, snap.TomorrowColor, snap.CurrentTarif, snap.Horaire), "")
 	}
 }
 
@@ -481,36 +458,29 @@ func schedulePeriodicRefresh(ctx context.Context, todayItem, tomorrowItem, tarif
 			updateData()
 			updateMenuItems(todayItem, tomorrowItem, tarifsItem, horaireItem)
 			updateIconBasedOnColor()
+			updateTooltip()
 		}
 	}
 }
 
-// updateIconBasedOnColor met à jour l'icône du systray selon la couleur du jour
+// formatTooltip construit le texte affiché au survol de l'icône systray.
+func formatTooltip(snap Data) string {
+	return fmt.Sprintf("Tempo EDF\nAujourd'hui : %s | Demain : %s\nTarif : %.3f€/kWh (%s)",
+		snap.TodayColor, snap.TomorrowColor, snap.CurrentTarif, snap.Horaire)
+}
+
+// updateTooltip met à jour l'infobulle du systray avec les données courantes.
+func updateTooltip() {
+	systray.SetTooltip(formatTooltip(currentData.snapshot()))
+}
+
+// updateIconBasedOnColor met à jour l'icône du systray selon aujourd'hui et demain.
 func updateIconBasedOnColor() {
 	snap := currentData.snapshot()
-	icon := colorToIcon(snap.TodayColor)
+	icon := getSystrayIcon(snap.TodayColor, snap.TomorrowColor)
 	if len(icon) > 0 {
 		systray.SetIcon(icon)
-		logger.Info("Icône mise à jour", "color", snap.TodayColor)
-	} else {
-		logger.Warn("Icône non définie, utilisation fallback blanc")
-		if len(icnBlanc) > 0 {
-			systray.SetIcon(icnBlanc)
-		}
-	}
-}
-
-// colorToIcon retourne les données d'icône pour une couleur Tempo donnée
-func colorToIcon(colorName string) []byte {
-	switch strings.ToUpper(strings.TrimSpace(colorName)) {
-	case "BLANC":
-		return icnBlanc
-	case "ROUGE":
-		return icnRouge
-	case "BLEU":
-		return icnBleu
-	default:
-		return icnBlanc
+		logger.Info("Icône mise à jour", "today", snap.TodayColor, "tomorrow", snap.TomorrowColor)
 	}
 }
 
